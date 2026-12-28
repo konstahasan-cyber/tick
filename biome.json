@@ -1,0 +1,1 @@
+{"formatter":{"indentStyle":"space","lineWidth":105},"linter":{"rules":{"a11y":{"noAutofocus":"warn","noStaticElementInteractions":"warn"},"correctness":{"useExhaustiveDependencies":"warn"},"suspicious":{"noArrayIndexKey":"warn"}}}}

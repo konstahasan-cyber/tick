@@ -1,0 +1,111 @@
+generator client {
+ provider = "prisma-client-js"
+}
+datasource db {
+ provider = "postgresql"
+ url = env("DATABASE_URL")
+}
+model User {
+ id String @id @default(uuid())
+ name String @unique
+ password String
+ profile Json @default("{}")
+ revision Int @default(0)
+}
+model Session {
+ id String @id @default(uuid())
+ owner String
+ expires DateTime
+}
+model Task {
+ id String @id
+ owner String
+ list String
+ title String
+ day DateTime? @db.Date
+ start DateTime?
+ deadline DateTime? @db.Date
+ done Boolean
+ deleted Boolean
+ version Int
+ data Json
+ created DateTime @default(now())
+ updated DateTime @updatedAt
+ @@index([owner,list])
+ @@index([owner,day,done])
+ @@index([owner,deadline])
+}
+model ActionLog {
+ id String @id @default(uuid())
+ owner String
+ key String
+ result Json
+ before Json
+ created DateTime @default(now())
+ @@unique([owner,key])
+}
+model Outbox {
+ id String @id
+ owner String
+ due DateTime
+ payload Json
+ status String @default("pending")
+ tries Int @default(0)
+ @@index([status,due])
+}
+model Device {
+ id String @id
+ owner String
+ kind String
+ data Json
+ expires DateTime?
+}
+model Membership {
+ owner String
+ member String
+ list String
+ role String
+ @@id([owner,member,list])
+}
+model Delivery {
+ id String @id @default(uuid())
+ owner String
+ job String
+ device String
+ channel String
+ accepted DateTime?
+ opened DateTime?
+ attempts Int @default(0)
+ created DateTime @default(now())
+ @@unique([job,device])
+ @@index([owner,created])
+}
+model Attachment {
+ id String @id @default(uuid())
+ owner String
+ task String
+ name String
+ content Bytes
+ created DateTime @default(now())
+ @@index([owner,task])
+}
+model PlanSnapshot {
+ id String @id @default(uuid())
+ task String
+ owner String
+ version Int
+ day DateTime? @db.Date
+ minutes Int?
+ list String
+ done Boolean
+ deleted Boolean
+ recorded DateTime @default(now())
+ @@unique([task,version])
+ @@index([owner,day])
+}
+model RequestLimit {
+ id String @id
+ count Int
+ expires DateTime
+ @@index([expires])
+}

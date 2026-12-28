@@ -1,0 +1,10 @@
+node_modules
+.next
+.env
+.pg*
+test-results
+*.tsbuildinfo
+*.backup
+*.dump
+.env.*
+!.env.example
