@@ -1,3 +1,4 @@
+import { checkWrite, publicOrigin } from "../../../../lib/request-guard";
 import { credentials, configure } from "../../../../lib/credentials";
 import { replay, logReview, serial } from "../../../../lib/store";
 import { profileFields } from "../../../../lib/profile";
@@ -42,14 +43,14 @@ async function handle(req: NextRequest) {
       if (counter.count > (["login", "devices/exchange", "members/join"].includes(path) ? 15 : 300))
         fail(429, "Повторите через минуту");
     }
-    if (
-      !get &&
-      path !== "telegram" &&
-      ((req.headers.get("origin") && req.headers.get("origin") !== env.APP_URL) ||
-        !key ||
-        key.length > 150)
-    )
-      fail(403, "Проверьте адрес приложения и ключ запроса");
+    if (!get && path !== "telegram") {
+      const problem = checkWrite(req.headers, env.APP_URL);
+      if (problem)
+        return NextResponse.json(
+          { requestId, code: problem.code, message: problem.message },
+          { status: problem.status, headers: { "Cache-Control": "no-store" } },
+        );
+    }
     if (Number(req.headers.get("content-length")) > 10000000) fail(413, "Файл слишком большой");
     const b = get
       ? {}
@@ -95,7 +96,7 @@ async function handle(req: NextRequest) {
       res.cookies.set("dayline", token, {
         httpOnly: true,
         sameSite: "strict",
-        secure: env.APP_URL?.startsWith("https"),
+        secure: publicOrigin(env.APP_URL)?.startsWith("https:"),
         path: "/",
         expires: remember ? session.expires : undefined,
       });

@@ -4,7 +4,7 @@
   "description": "",
   "main": "index.js",
   "scripts": {
-    "test": "tsx --test tests/api.test.ts && tsx --test tests/adapters.test.ts tests/assistant.test.ts tests/domain.test.ts tests/google.test.ts tests/widget.test.ts",
+    "test": "tsx --test tests/api.test.ts && tsx --test tests/adapters.test.ts tests/assistant.test.ts tests/domain.test.ts tests/request-guard.test.ts tests/google.test.ts tests/widget.test.ts",
     "dev": "next dev --webpack -H 127.0.0.1",
     "build": "next build --webpack",
     "start": "next start",
