@@ -1,0 +1,84 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+umask 077
+cd /opt/dayline
+case "${1:-}" in
+  update|rollback) ;;
+  *) echo 'dayline update | dayline rollback'; exit 2 ;;
+esac
+exec 9>/run/lock/dayline-update.lock
+flock -n 9 || { echo 'Обновление уже идёт'; exit 1; }
+compose() { docker compose -p dayline "$@"; }
+compose config -q
+test -s .env
+compose config --format json | python3 -c '
+import sys, json
+services = json.load(sys.stdin)["services"]
+if any(services[name].get("image") != "dayline:local" for name in ("app","worker","migrate")):
+    sys.exit("Проверьте образ dayline:local в Compose")
+'
+db=$(compose ps -q db)
+[[ -n $db && $(docker inspect -f '{{.State.Health.Status}}' "$db") == healthy ]] || {
+  echo 'Проверьте базу Dayline'; exit 1;
+}
+start_dayline() {
+  compose up -d --no-deps --no-build --pull never --force-recreate app worker || return 1
+  for i in {1..20}; do
+    sleep 3
+    if compose exec -T app node -e 'fetch("http://127.0.0.1:3000/today",{signal:AbortSignal.timeout(3000)}).then(r=>process.exit(r.ok?0:1))' >/dev/null 2>&1 &&
+       compose exec -T worker node -v >/dev/null 2>&1; then
+      compose ps app worker
+      return 0
+    fi
+  done
+  return 1
+}
+restore_image() {
+  docker tag dayline:previous dayline:local || return 1
+  start_dayline
+}
+if [[ $1 == rollback ]]; then
+  restore_image
+  echo 'Возвращён предыдущий образ. База не изменялась.'
+  exit
+fi
+root=$(docker info --format '{{.DockerRootDir}}')
+for dir in "$root" /opt/dayline; do
+  (( $(df -Pk "$dir" | awk 'END {print $4}') >= 3145728 )) || {
+    echo "Для обновления нужно 3 ГиБ свободного места на $dir"; exit 1;
+  }
+done
+work=$(mktemp -d /opt/dayline/.update.XXXXXXXX)
+trap 'rm -f -- "$work/dayline.tar.gz" "$work/dayline.sha256" "$work/db.dump"; rmdir "$work"' EXIT
+base=https://github.com/konstahasan-cyber/tick/releases/latest/download
+download() { curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 "$base/$1" -o "$work/$1"; }
+download dayline.sha256
+grep -Eq '^[0-9a-f]{64}  dayline.tar.gz$' "$work/dayline.sha256"
+download dayline.tar.gz
+(cd "$work" && sha256sum -c dayline.sha256)
+docker load -i "$work/dayline.tar.gz"
+docker run --rm --network none dayline:incoming sh -ec 'test -r package.json && test -r worker.ts && test -r .next/BUILD_ID'
+old=$(docker image inspect -f '{{.Id}}' dayline:local)
+if [[ $old == "$(docker image inspect -f '{{.Id}}' dayline:incoming)" ]]; then
+  echo 'Образ уже установлен'
+  compose ps app worker
+  exit
+fi
+compose exec -T db pg_dump -U dayline -d dayline -Fc > "$work/db.dump"
+test -s "$work/db.dump"
+backup="/opt/dayline/pre-update-$(date +%Y%m%d-%H%M%S).dump"
+mv "$work/db.dump" "$backup"
+echo "Копия базы $backup"
+docker tag "$old" dayline:previous
+docker tag dayline:incoming dayline:local
+if ! compose up --no-deps --no-build --pull never --force-recreate --exit-code-from migrate migrate; then
+  docker tag dayline:previous dayline:local
+  echo 'Миграция завершилась ошибкой. Проверьте логи migrate.'
+  exit 1
+fi
+if ! start_dayline; then
+  echo 'Ошибка запуска. Возвращаю предыдущий образ без восстановления базы.'
+  restore_image
+  exit 1
+fi
+echo 'Dayline обновлён. Проверьте вход по внешнему адресу.'

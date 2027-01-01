@@ -1283,6 +1283,10 @@ export default function Page() {
       )}
       {voice && (
         <Voice
+          configure={() => {
+            record(false);
+            settingsAt("openai");
+          }}
           {...ctx}
           close={() => record(false)}
           accept={(text: string, submit: boolean) => {

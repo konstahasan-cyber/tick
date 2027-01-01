@@ -418,13 +418,67 @@ export function Editor({ run, s, t, editor, save, projects, expand, all, go, pat
   );
 }
 export { Calendar } from "./calendar";
-export function Voice({ accept, close, s }: any) {
+type Recognition = {
+  lang: string;
+  onresult: (event: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void;
+  onerror: (event: { error: string }) => void;
+  onend: () => void;
+  start(): void;
+  stop(): void;
+  abort(): void;
+};
+export function Voice({ accept, close, s, configure }: any) {
   const recorder = useRef<MediaRecorder | null>(null),
+    speech = useRef<Recognition | null>(null),
+    [listening, listen] = useState(false),
     [blob, audio] = useState<Blob>(),
     [sec, tick] = useState(0),
     [level, volume] = useState(0),
-    [msg, status] = useState("Разрешите микрофон"),
+    [msg, status] = useState(""),
     [text, type] = useState("");
+  const cloud = s.settings.ai && s.settings.limit > 0;
+  const browser = window as Window &
+    Partial<Record<"SpeechRecognition" | "webkitSpeechRecognition", new () => Recognition>>;
+  const Recognize = browser.SpeechRecognition || browser.webkitSpeechRecognition;
+  function dictate() {
+    if (!Recognize || speech.current) return;
+    try {
+      const session = new Recognize();
+      speech.current = session;
+      session.lang = "ru-RU";
+      session.onresult = (event) => {
+        if (speech.current !== session) return;
+        const words = Array.from(event.results, (result) => result[0].transcript)
+          .join(" ")
+          .trim();
+        if (words) type((current) => [current.trim(), words].filter(Boolean).join(" "));
+        status(words ? "Проверьте текст" : "Речь не распознана. Попробуйте ещё раз.");
+      };
+      session.onerror = ({ error }) => {
+        if (speech.current === session)
+          status(
+            error === "not-allowed"
+              ? "Разрешите доступ к микрофону в браузере."
+              : "Речь не распознана. Повторите или используйте микрофон клавиатуры.",
+          );
+      };
+      session.onend = () => {
+        if (speech.current !== session) return;
+        speech.current = null;
+        listen(false);
+        status((current) =>
+          current === "Слушаю…" ? "Речь не распознана. Попробуйте ещё раз." : current,
+        );
+      };
+      listen(true);
+      status("Слушаю…");
+      session.start();
+    } catch {
+      speech.current = null;
+      listen(false);
+      status("Используйте микрофон клавиатуры или введите текст.");
+    }
+  }
   async function transcribe(b: Blob) {
     status("Распознаю…");
     try {
@@ -439,12 +493,14 @@ export function Voice({ accept, close, s }: any) {
     let stopped = false,
       ctx: AudioContext,
       timer: any;
-    if (!s.settings.ai || !s.settings.limit) {
-      status(
-        "Для распознавания нужны ключ OpenAI и положительный лимит на сервере. Можно использовать диктовку клавиатуры.",
-      );
-      return;
-    }
+    let active: MediaStream | undefined;
+    if (!cloud)
+      return () => {
+        const session = speech.current;
+        speech.current = null;
+        session?.abort();
+      };
+    status("Разрешите микрофон");
     if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) {
       status("Для микрофона откройте приложение по HTTPS и разрешите доступ в браузере");
       return;
@@ -458,6 +514,7 @@ export function Voice({ accept, close, s }: any) {
           });
           return;
         }
+        active = stream;
         const mimeType = ["audio/webm;codecs=opus", "audio/mp4", "audio/ogg;codecs=opus"].find((v) =>
           MediaRecorder.isTypeSupported(v),
         );
@@ -494,48 +551,97 @@ export function Voice({ accept, close, s }: any) {
         r.start(1000);
         status("Идёт запись");
       })
-      .catch(() => status("Микрофон недоступен. Проверьте разрешения"));
+      .catch(() => {
+        active?.getTracks().forEach((track) => {
+          track.stop();
+        });
+        if (!stopped) status("Микрофон недоступен. Проверьте разрешения");
+      });
     return () => {
       stopped = true;
       if (recorder.current?.state === "recording") recorder.current.stop();
+      active?.getTracks().forEach((track) => {
+        track.stop();
+      });
       clearInterval(timer);
       ctx?.close();
     };
-  }, []);
+  }, [cloud]);
+  const recording = msg === "Идёт запись";
+  const busy = listening || recording || msg === "Распознаю…";
   return (
     <div className="shade">
-      <div className="dialog">
-        <h2>Диктовка · {sec} с</h2>
-        <meter value={level} max={255} />
-        <p>{msg}</p>
-        {blob ? (
-          <button type="button" disabled={msg === "Распознаю…"} onClick={() => transcribe(blob)}>
-            Повторить
+      <div className="dialog voicePanel" role="dialog" aria-modal="true" aria-label="Диктовка">
+        <header>
+          <Mic />
+          <h2>Диктовка</h2>
+          <button type="button" aria-label="Отмена" onClick={close}>
+            <X />
           </button>
-        ) : (
-          <button
-            type="button"
-            disabled={msg !== "Идёт запись"}
-            onClick={() => recorder.current?.stop()}
-          >
-            Остановить
+        </header>
+        {recording && (
+          <>
+            <meter aria-label="Громкость" value={level} max={255} />
+            <button type="button" className="primary" onClick={() => recorder.current?.stop()}>
+              Остановить
+            </button>
+            <small>{sec} с</small>
+          </>
+        )}
+        {!cloud &&
+          (Recognize ? (
+            <>
+              <small>Браузер может передать звук своему сервису распознавания.</small>
+              <button
+                type="button"
+                className="softAction"
+                onClick={listening ? () => speech.current?.stop() : dictate}
+              >
+                {listening ? "Остановить" : "Начать диктовку"}
+              </button>
+            </>
+          ) : (
+            <small>
+              Нажмите на поле и включите микрофон клавиатуры или подключите OpenAI в настройках.
+            </small>
+          ))}
+        {msg && <small role="status">{msg}</small>}
+        {blob && !busy && (
+          <button type="button" onClick={() => transcribe(blob)}>
+            Распознать повторно
           </button>
         )}
-        <textarea placeholder="Введите текст" value={text} onChange={(e) => type(e.target.value)} />
-        <button
-          type="button"
-          disabled={!text.trim()}
-          className="primary"
-          onClick={() => accept(text, true)}
-        >
-          Отправить
-        </button>
-        <button type="button" disabled={!text.trim()} onClick={() => accept(text, false)}>
-          В чат
-        </button>
-        <button type="button" onClick={close}>
-          Отмена
-        </button>
+        <textarea
+          aria-label="Текст сообщения"
+          rows={4}
+          placeholder="Введите текст"
+          value={text}
+          readOnly={busy}
+          onChange={(e) => type(e.target.value)}
+        />
+        <div className="actionPair">
+          <button
+            type="button"
+            className="softAction"
+            disabled={busy || !text.trim()}
+            onClick={() => accept(text, false)}
+          >
+            В чат
+          </button>
+          <button
+            type="button"
+            className="primary"
+            disabled={busy || !text.trim()}
+            onClick={() => accept(text, true)}
+          >
+            Отправить
+          </button>
+        </div>
+        {!cloud && (
+          <button type="button" disabled={listening} onClick={configure}>
+            Настроить OpenAI
+          </button>
+        )}
       </div>
     </div>
   );
@@ -792,15 +898,20 @@ function Focus({ p, patch, all, today }: any) {
     patch({ focus: { minutes, title: task, start: Date.now(), offset: 0, paused: 0 } });
   }
   return (
-    <div className="empty">
+    <div className="empty focusPanel">
       <h2>{f?.title || "Фокус"}</h2>
-      <h1 style={{ fontSize: "3rem" }}>
+      <h1
+        style={{
+          background: `conic-gradient(var(--accent) ${f?.minutes ? value / (f.minutes * 600) : 100}%, var(--line) 0)`,
+        }}
+      >
         {String(Math.floor(value / 60000)).padStart(2, "0")}:
         {String(Math.floor(value / 1000) % 60).padStart(2, "0")}
       </h1>
       {f ? (
-        <>
+        <div className="actionPair">
           <button
+            className="primary"
             type="button"
             onClick={() =>
               patch({
@@ -820,7 +931,7 @@ function Focus({ p, patch, all, today }: any) {
           >
             Завершить
           </button>
-        </>
+        </div>
       ) : (
         <>
           <label>
@@ -832,19 +943,42 @@ function Focus({ p, patch, all, today }: any) {
               ))}
             </select>
           </label>
-          <label>
-            Интервал, мин · 0 секундомер
-            <input type="number" min="0" value={mins} onChange={(e) => length(+e.target.value)} />
-          </label>
-          <button type="button" onClick={() => start(mins, title)}>
-            Начать
-          </button>
-          <label>
-            Перерыв, мин
-            <input type="number" value={rest} onChange={(e) => pause(+e.target.value)} />
-          </label>
-          <button type="button" onClick={() => start(rest, "Перерыв")}>
-            Перерыв
+          <div className="actionPair">
+            <label>
+              Фокус, мин
+              <input
+                type="number"
+                min="1"
+                value={mins || ""}
+                onChange={(e) => length(Math.max(0, Math.floor(+e.target.value)))}
+              />
+            </label>
+            <label>
+              Перерыв, мин
+              <input
+                type="number"
+                min="1"
+                value={rest || ""}
+                onChange={(e) => pause(Math.max(0, Math.floor(+e.target.value)))}
+              />
+            </label>
+          </div>
+          <div className="actionPair">
+            <button
+              type="button"
+              className="primary"
+              disabled={!mins}
+              onClick={() => start(mins, title)}
+            >
+              Начать
+            </button>
+            <button type="button" disabled={!rest} onClick={() => start(rest, "Перерыв")}>
+              Перерыв
+            </button>
+          </div>
+          <button type="button" onClick={() => start(0, title)}>
+            <Timer />
+            Секундомер
           </button>
         </>
       )}
@@ -856,7 +990,7 @@ function Focus({ p, patch, all, today }: any) {
             : e.currentTarget.parentElement?.requestFullscreen?.()
         }
       >
-        На весь экран
+        <Maximize2 /> На весь экран
       </button>
     </div>
   );
@@ -907,8 +1041,12 @@ function Modules(c: any) {
     ));
   if (view === "Привычки")
     return (
-      <>
-        <input type="date" value={day} max={today} onChange={(e) => date(e.target.value)} />
+      <div className="habitPanel">
+        <label className="habitDate">
+          <CalendarDays />
+          Дата
+          <input type="date" value={day} max={today} onChange={(e) => date(e.target.value)} />
+        </label>
         {habits.map((h: any, i: number) => {
           const update = (obj: any) =>
             patch({ habits: habits.map((x: any) => (x === h ? { ...x, ...obj } : x)) });
@@ -1003,19 +1141,22 @@ function Modules(c: any) {
             </section>
           );
         })}
-        <h2>Новая привычка</h2>
         <form
+          className="habitForm"
           onSubmit={(e) => {
             e.preventDefault();
             const f = new FormData(e.currentTarget);
+            const days = f.getAll("days").join("");
+            const name = String(f.get("name")).trim();
+            if (!name || !days) return error("Укажите название и выберите хотя бы один день.");
             patch({
               habits: [
                 ...habits,
                 {
-                  name: f.get("name"),
+                  name,
                   unit: f.get("unit"),
                   goal: +String(f.get("goal")),
-                  days: f.get("days"),
+                  days,
                   remind: f.get("remind"),
                   weekly: Number(f.get("weekly")),
                   start: day,
@@ -1024,35 +1165,55 @@ function Modules(c: any) {
                 },
               ],
             });
+            e.currentTarget.reset();
           }}
         >
-          <input name="name" required placeholder="Название" />
+          <h2>Новая привычка</h2>
           <label>
-            Цель в день
-            <input type="number" name="goal" min={1} defaultValue={1} />
+            Название
+            <input name="name" required placeholder="Например, читать книгу" />
           </label>
-          <select name="unit">
-            <option>раз</option>
-            <option>мин</option>
-            <option>шт</option>
-          </select>
-          <label>
-            Дни недели
-            <input name="days" defaultValue="1234567" />
-          </label>
-          <label>
-            Цель за неделю
-            <input name="weekly" type="number" min="0" />
-          </label>
-          <label>
-            Напоминание
-            <input name="remind" type="time" />
-          </label>
+          <div className="actionPair">
+            <label>
+              Цель в день
+              <input type="number" name="goal" min={1} defaultValue={1} />
+            </label>
+            <label>
+              Единица
+              <select name="unit">
+                <option>раз</option>
+                <option>мин</option>
+                <option>шт</option>
+              </select>
+            </label>
+          </div>
+          <fieldset>
+            <legend>Дни недели</legend>
+            <div className="dayChoices">
+              {["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"].map((label, i) => (
+                <label key={label}>
+                  <input type="checkbox" name="days" value={i + 1} defaultChecked />
+                  <span>{label}</span>
+                </label>
+              ))}
+            </div>
+          </fieldset>
+          <div className="actionPair">
+            <label>
+              Цель за неделю
+              <input name="weekly" type="number" min="0" />
+            </label>
+            <label>
+              Напоминание
+              <input name="remind" type="time" />
+            </label>
+          </div>
           <button type="submit" className="primary">
+            <Plus />
             Добавить привычку
           </button>
         </form>
-      </>
+      </div>
     );
   if (view === "Аналитика") {
     const range = (v: string) => v >= day && v <= end,
